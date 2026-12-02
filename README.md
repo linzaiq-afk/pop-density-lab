@@ -126,6 +126,10 @@ STATIC_DIR=../frontend LISTEN_ADDR=:8081 go run .
 (достаточно установить Docker и выполнить те же две команды) либо сделать
 статическую версию и выложить её на GitHub Pages.
 
+Подробная инструкция для Linux (Docker и запуск без Docker, systemd, Nginx,
+firewall) — в файле [`docs/RUN_LINUX.md`](docs/RUN_LINUX.md).
+
+
 ## API
 
 | Метод | Путь | Описание |
