@@ -2,9 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -15,30 +21,44 @@ type apiServer struct {
 }
 
 func main() {
-	addr := envOr("LISTEN_ADDR", ":8081")
-	entities := getDataset()
-	mux := newMux(entities)
+	defaultAddr := envOr("LISTEN_ADDR", ":8081")
+	defaultStatic := strings.TrimSpace(os.Getenv("STATIC_DIR"))
+	autoOpenDefault := runtime.GOOS == "windows" && len(os.Args) == 1 && os.Getenv("NO_OPEN") == "" && os.Getenv("LISTEN_ADDR") == ""
 
-	// Опциональный режим без Hydrogen: Go-сервер сам раздаёт frontend.
-	// В docker-compose статику отдаёт Hydrogen, поэтому STATIC_DIR не задан.
-	if dir := os.Getenv("STATIC_DIR"); dir != "" {
-		info, err := os.Stat(dir)
-		if err != nil || !info.IsDir() {
-			log.Fatalf("STATIC_DIR %q is not a directory", dir)
-		}
-		mux.Handle("GET /", http.FileServer(http.Dir(dir)))
-		log.Printf("serving static files from %s", dir)
+	addrFlag := flag.String("addr", defaultAddr, "HTTP listen address (or LISTEN_ADDR env)")
+	staticFlag := flag.String("static", defaultStatic, "path to frontend static dir, or 'none' (or STATIC_DIR env)")
+	openFlag := flag.Bool("open", autoOpenDefault, "open browser after starting server")
+	flag.Parse()
+
+	addr := strings.TrimSpace(*addrFlag)
+	if addr == "" {
+		addr = ":8081"
+	}
+
+	entities := getDataset()
+	mux := newMux(entities, strings.TrimSpace(*staticFlag))
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", addr, err)
 	}
 
 	srv := &http.Server{
-		Addr:              addr,
 		Handler:           withCORS(withLogging(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("Go backend started on %s (%d entities)", addr, len(entities))
-	log.Fatal(srv.ListenAndServe())
+	url := browserURL(ln.Addr().String())
+	log.Printf("pop-density-lab started on %s (%d entities) -> %s", addr, len(entities), url)
+	if *openFlag {
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			openBrowser(url)
+		}()
+	}
+
+	log.Fatal(srv.Serve(ln))
 }
 
 func envOr(key, fallback string) string {
@@ -48,13 +68,70 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func newMux(entities []Entity) *http.ServeMux {
+func resolveStaticDir(explicit string) (string, bool) {
+	explicit = strings.TrimSpace(explicit)
+	if strings.EqualFold(explicit, "none") || strings.EqualFold(explicit, "off") {
+		return "", false
+	}
+	if explicit != "" {
+		info, err := os.Stat(explicit)
+		if err != nil || !info.IsDir() {
+			log.Fatalf("STATIC_DIR %q is not a directory", explicit)
+		}
+		return explicit, true
+	}
+
+	candidates := []string{"frontend", filepath.Join("..", "frontend")}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "frontend"))
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			if abs, err := filepath.Abs(candidate); err == nil {
+				return abs, true
+			}
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func browserURL(listenAddr string) string {
+	host, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return "http://localhost:8081"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "localhost"
+	}
+	return fmt.Sprintf("http://%s", net.JoinHostPort(host, port))
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	if err := cmd.Start(); err != nil {
+		log.Printf("open browser skipped: %v", err)
+	}
+}
+
+func newMux(entities []Entity, explicitStaticDir string) *http.ServeMux {
 	api := &apiServer{entities: entities}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", api.handleHealth)
 	mux.HandleFunc("GET /api/meta", api.handleMeta)
 	mux.HandleFunc("GET /api/entities", api.handleEntities)
 	mux.HandleFunc("GET /api/entities/{id}", api.handleEntity)
+	if h := staticHandler(explicitStaticDir); h != nil {
+		mux.Handle("GET /", h)
+	}
 	return mux
 }
 

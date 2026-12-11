@@ -9,7 +9,7 @@ import (
 
 func testServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(withCORS(newMux(getDataset())))
+	server := httptest.NewServer(withCORS(newMux(getDataset(), "none")))
 	t.Cleanup(server.Close)
 	return server
 }
@@ -108,5 +108,28 @@ func TestMetaEndpoint(t *testing.T) {
 	}
 	if len(meta.Years) < 2 {
 		t.Fatalf("expected several years, got %v", meta.Years)
+	}
+}
+
+func TestAutoDetectedStaticFrontend(t *testing.T) {
+	server := httptest.NewServer(withCORS(newMux(getDataset(), "")))
+	t.Cleanup(server.Close)
+
+	response, err := http.Get(server.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", response.StatusCode)
+	}
+}
+
+func TestBrowserURL(t *testing.T) {
+	if got := browserURL("[::]:8081"); got != "http://localhost:8081" {
+		t.Fatalf("browserURL([::]:8081) = %q, want http://localhost:8081", got)
+	}
+	if got := browserURL("127.0.0.1:9090"); got != "http://127.0.0.1:9090" {
+		t.Fatalf("browserURL(127.0.0.1:9090) = %q, want http://127.0.0.1:9090", got)
 	}
 }

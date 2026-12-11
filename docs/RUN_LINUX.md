@@ -1,230 +1,88 @@
 # Запуск на Linux и без Docker
 
-Подробная инструкция для сервера или домашней Linux-машины. Для запуска нужен
-только этот репозиторий — публичного хостинга у проекта нет.
+Подробная инструкция для сервера (VPS) или домашней Linux-машины.
 
-## Вариант 1. Docker (рекомендуется)
+## Вариант 1. Установка в 1 команду без Docker (рекомендуется)
 
-Проверено на Ubuntu 24.04. Для Debian команды аналогичны, для Fedora/Arch
-используйте официальную установку Docker для вашего дистрибутива.
+Этот способ устанавливает готовый standalone-бинарник `/usr/local/bin/pop-density-lab` (веб-интерфейс уже зашит внутрь, Go и Docker на сервере **не требуются**), создаёт `systemd`-службу `pop-density-lab` на порту `8081`, открывает порт в `ufw` (если активен) и проверяет `/api/health`.
 
-### 1. Установить Docker Engine и Compose
+```bash
+curl -fsSL https://raw.githubusercontent.com/linzaiq-afk/pop-density-lab/main/install.sh | sudo bash
+```
+
+Чтобы указать другой порт:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/linzaiq-afk/pop-density-lab/main/install.sh | sudo PORT=9090 bash
+```
+
+Проверка и управление службой:
+
+```bash
+sudo systemctl status pop-density-lab
+curl -fsS http://127.0.0.1:8081/api/health
+journalctl -u pop-density-lab -n 30 --no-pager
+sudo systemctl restart pop-density-lab
+```
+
+Открыть в браузере:
+- локально: <http://localhost:8081>
+- с другого устройства / телефона: `http://<IP-сервера>:8081`
+
+Если сервер в облаке (Timeweb, Selectel, Yandex Cloud, AWS и т.п.), убедитесь, что порт `8081/tcp` разрешён также в Security Group панели провайдера.
+
+---
+
+## Вариант 2. Запуск и сборка из исходников без Docker (Go 1.22+)
+
+Теперь `backend/go.mod` требует только **Go 1.22**, поэтому на Ubuntu 24.04 / Debian подходит стандартный пакет из `apt`:
 
 ```bash
 sudo apt update
-sudo apt install -y ca-certificates curl
-sudo install -m 0755 -d /etc/apt/keyrings
-sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
-  -o /etc/apt/keyrings/docker.asc
-sudo chmod a+r /etc/apt/keyrings/docker.asc
-
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
-https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
-  | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-
-sudo apt update
-sudo apt install -y docker-ce docker-ce-cli containerd.io \
-  docker-buildx-plugin docker-compose-plugin
+sudo apt install -y git curl ca-certificates golang-go
+go version
 ```
 
-Разрешить запуск Docker без `sudo` (потребуется перелогиниться):
-
-```bash
-sudo systemctl enable --now docker
-sudo usermod -aG docker "$USER"
-newgrp docker
-docker run --rm hello-world
-```
-
-### 2. Склонировать и запустить
+### Быстрый запуск из репозитория
 
 ```bash
 git clone https://github.com/linzaiq-afk/pop-density-lab.git
 cd pop-density-lab
-docker compose up -d --build
+./start_native.sh
 ```
 
-Первая сборка занимает несколько минут: Hydrogen/H2O компилируется из
-исходников. Дальше слои берутся из кэша Docker.
+`start_native.sh` (и сам `backend/main.go`) автоматически находит папку `frontend/` — задавать `STATIC_DIR` вручную больше не нужно.
 
-### 3. Проверить
+### Сборка standalone-бинарника из исходников + systemd
 
-```bash
-docker compose ps
-curl -fsS http://localhost:8080/api/health
-```
-
-Ожидается:
-
-```json
-{"service":"pop-density-lab","status":"ok"}
-```
-
-Открыть в браузере:
-
-- локально — <http://localhost:8080>
-- с другого устройства — `http://<IP-сервера>:8080`
-
-### 4. Открыть порт в firewall
-
-Ubuntu/Debian с ufw:
-
-```bash
-sudo ufw allow 8080/tcp
-sudo ufw status
-```
-
-Fedora/RHEL с firewalld:
-
-```bash
-sudo firewall-cmd --permanent --add-port=8080/tcp
-sudo firewall-cmd --reload
-```
-
-Если сервер в облаке (Selectel, Timeweb, Yandex Cloud, AWS и т.п.), порт 8080
-нужно также разрешить в security group / firewall панели провайдера.
-
-### 5. Логи, остановка, обновление
-
-```bash
-docker compose logs -f            # все логи
-docker compose logs -f hydrogen   # только H2O
-docker compose down               # остановить
-docker compose up -d              # запустить без пересборки
-
-git pull                          # обновить код
-docker compose up -d --build      # пересобрать
-```
-
-Контейнеры запускаются с `restart: unless-stopped`, поэтому после перезагрузки
-сервера стенд поднимется сам, если служба Docker включена
-(`sudo systemctl enable docker`).
-
-### 6. Сменить порт
-
-Если 8080 занят, отредактируйте `docker-compose.yml`:
-
-```yaml
-ports:
-  - "9090:8080"
-```
-
-Затем:
-
-```bash
-docker compose up -d
-```
-
-Сайт будет доступен на `http://<IP>:9090`.
-
----
-
-## Вариант 2. Без Docker (Go-сервер сам отдаёт статику)
-
-В этом режиме Hydrogen не используется: Go-бэкенд отдаёт и API, и файлы
-`frontend/`. Функциональность сайта полностью сохраняется.
-
-### 1. Установить Go 1.23+
-
-Сначала базовые утилиты, если их ещё нет:
-
-```bash
-sudo apt update
-sudo apt install -y git curl ca-certificates
-```
-
-Официальный способ для Linux x86_64:
-
-```bash
-GO_VERSION=1.23.12
-curl -fsSLO "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"
-sudo rm -rf /usr/local/go
-sudo tar -C /usr/local -xzf "go${GO_VERSION}.linux-amd64.tar.gz"
-echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.profile
-source ~/.profile
-go version
-```
-
-Для ARM-сервера замените `linux-amd64` на `linux-arm64`.
-
-> В репозиториях Ubuntu 24.04 обычно Go 1.22, а `go.mod` требует 1.23+.
-> Поэтому ставьте официальный архив с go.dev, а не `apt install golang-go`.
-
-### 2. Склонировать и запустить
+Если хочется собрать локально из исходников ровно такой же самодостаточный бинарник и поставить его как сервис:
 
 ```bash
 git clone https://github.com/linzaiq-afk/pop-density-lab.git
-cd pop-density-lab/backend
-
-STATIC_DIR=../frontend LISTEN_ADDR=:8081 go run .
+cd pop-density-lab
+sudo BUILD_FROM_SOURCE=1 ./install.sh
 ```
 
-Открыть <http://localhost:8081> или `http://<IP-сервера>:8081` (порт открыть
-в firewall, как в варианте с Docker).
-
-Остановить — `Ctrl+C`.
-
-### 3. Собрать бинарник и запустить как службу
+Либо вручную в релизную папку `dist/`:
 
 ```bash
-cd /opt
-sudo git clone https://github.com/linzaiq-afk/pop-density-lab.git
-sudo chown -R "$USER":"$USER" /opt/pop-density-lab
-cd /opt/pop-density-lab/backend
-
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o pop-density .
+./scripts/build-release.sh
+sudo install -m 0755 dist/pop-density-lab-linux-amd64 /usr/local/bin/pop-density-lab
 ```
 
-`chown` нужен, чтобы собирать бинарник без `sudo` и не засорять Go-кэш root-пользователя.
+### Reverse proxy Nginx / Caddy для домена и HTTPS (необязательно)
 
-Проверить запуск:
+Если нужен домен и HTTPS (`443`), достаточно проксировать трафик на `http://127.0.0.1:8081`.
 
-```bash
-STATIC_DIR=/opt/pop-density-lab/frontend LISTEN_ADDR=:8081 ./pop-density
+Пример для Caddy (`/etc/caddy/Caddyfile`):
+
+```caddyfile
+example.com {
+    reverse_proxy 127.0.0.1:8081
+}
 ```
 
-Пример systemd-юнита `/etc/systemd/system/pop-density.service`:
-
-```ini
-[Unit]
-Description=Population Density Lab (Go)
-After=network.target
-
-[Service]
-Type=simple
-User=www-data
-WorkingDirectory=/opt/pop-density-lab/backend
-Environment=LISTEN_ADDR=:8081
-Environment=STATIC_DIR=/opt/pop-density-lab/frontend
-ExecStart=/opt/pop-density-lab/backend/pop-density
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-sudo chown -R www-data:www-data /opt/pop-density-lab
-sudo systemctl daemon-reload
-sudo systemctl enable --now pop-density
-sudo systemctl status pop-density
-journalctl -u pop-density -f
-```
-
-Если в системе нет пользователя `www-data`, замените его в юните на `nobody`
-или создайте отдельного пользователя:
-
-```bash
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin popdensity
-sudo chown -R popdensity:popdensity /opt/pop-density-lab
-```
-
-и укажите `User=popdensity`, `Group=popdensity` в `[Service]`.
-
-### 4. Nginx как reverse proxy (необязательно)
-
-Если нужен домен и порт 80/443, поставьте Nginx и проксируйте на Go:
+Пример для Nginx:
 
 ```nginx
 server {
@@ -244,101 +102,45 @@ server {
 
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
-```
-
-HTTPS удобнее всего добавить через Certbot:
-
-```bash
 sudo apt install -y certbot python3-certbot-nginx
 sudo certbot --nginx -d example.com
 ```
 
 ---
 
-## Вариант 3. Полный стек Hydrogen без Docker
+## Вариант 3. Docker Compose + Hydrogen (H2O)
 
-Если нужен именно H2O/reverse proxy, но без контейнеров.
-
-### 1. Собрать H2O
+Проверено на Ubuntu 24.04 и Debian 12. Нужны Docker Engine и Compose v2:
 
 ```bash
-sudo apt update
-sudo apt install -y git cmake make g++ pkg-config \
-  libssl-dev zlib1g-dev libbrotli-dev ca-certificates
-
-git clone --recurse-submodules https://github.com/h2o/h2o.git
-cd h2o
-mkdir -p build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release -DWITH_MRUBY=OFF ..
-make -j"$(nproc)"
-sudo make install
-h2o --version
+git clone https://github.com/linzaiq-afk/pop-density-lab.git
+cd pop-density-lab
+docker compose up -d --build
 ```
 
-### 2. Запустить Go-бэкенд
+Первая сборка занимает несколько минут, так как Hydrogen/H2O компилируется из исходников.
+
+Проверка и управление:
 
 ```bash
-cd /opt/pop-density-lab/backend
-STATIC_DIR=/opt/pop-density-lab/frontend LISTEN_ADDR=:8081 ./pop-density
-```
-
-### 3. Конфиг H2O
-
-Создайте `/etc/hydrogen/h2o.conf`:
-
-```yaml
-listen:
-  port: 8080
-
-server-name: hydrogen-pop-density
-
-hosts:
-  "default":
-    paths:
-      "/api":
-        proxy.reverse.url: "http://127.0.0.1:8081/api"
-        proxy.preserve-host: ON
-      "/":
-        file.dir: /opt/pop-density-lab/frontend
-        file.index: [ "index.html" ]
-        file.dirlisting: OFF
-
-access-log: /dev/stdout
-error-log: /dev/stderr
-```
-
-Важно: H2O срезает префикс `/api` перед проксированием, поэтому в
-`proxy.reverse.url` путь `/api` обязателен.
-
-Запуск:
-
-```bash
-sudo h2o -c /etc/hydrogen/h2o.conf
-```
-
-Проверка:
-
-```bash
+docker compose ps
 curl -fsS http://localhost:8080/api/health
+docker compose logs -f
+docker compose down
 ```
 
-Для автозапуска оберните команду в systemd-юнит по аналогии с Go-сервисом.
+Открыть порт `8080` в firewall при необходимости:
+
+```bash
+sudo ufw allow 8080/tcp
+```
+
+Если порт `8080` занят, замените `"8080:8080"` в `docker-compose.yml` на `"9090:8080"` и выполните `docker compose up -d`.
 
 ---
 
-## Частые проблемы на Linux
+## Частые проблемы
 
-**`permission denied while trying to connect to the Docker daemon`** — не
-применилась группа `docker`. Выполните `newgrp docker` или перелогиньтесь.
-
-**`bind: address already in use`** — порт 8080 занят. Проверьте:
-`sudo ss -ltnp | grep 8080` и смените порт в `docker-compose.yml`.
-
-**`502 Bad Gateway` / пустой API** — Go-контейнер не поднялся:
-`docker compose logs go-backend`.
-
-**Сайт не открывается с другого компьютера** — проверьте firewall и security
-group облака, а также что открываете `http://IP:8080`, а не `localhost`.
-
-**Долгая первая сборка** — это нормально: H2O компилируется из исходников.
-Сборка Go-образа занимает секунды, H2O — несколько минут.
+- **`bind: address already in use`** — порт `8081` (или `8080`) уже занят другим сервисом. Проверьте `sudo ss -ltnp | grep 8081` и задайте другой порт (`PORT=9090` при установке или `LISTEN_ADDR=:9090` при запуске).
+- **`go: go.mod requires go >= 1.23` на старой копии** — обновите репозиторий (`git pull`), в актуальной версии `main` используется `go 1.22`.
+- **Сайт не открывается с другого компьютера** — проверьте `ufw status`, Security Group облака и то, что открываете `http://<IP>:8081`, а не `localhost`.
